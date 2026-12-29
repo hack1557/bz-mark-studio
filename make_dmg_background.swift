@@ -1,7 +1,7 @@
 import AppKit
 
 let outputPath = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "/tmp/dmg-background.png"
-let version = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "2.0.3"
+let version = CommandLine.arguments.count > 2 ? CommandLine.arguments[2] : "2.0.4"
 let W: CGFloat = 760
 let H: CGFloat = 330
 let scale: CGFloat = 2

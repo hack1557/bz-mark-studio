@@ -440,6 +440,9 @@ final class WatermarkStore {
     }
 
     func remove(id: String) {
+        guard canRemove(id: id) else { return }
+        let wasSelected = selectedID == id
+
         imageCache.removeObject(forKey: id as NSString)
         contentImageCache.removeObject(forKey: ("content-" + id) as NSString)
 
@@ -447,14 +450,12 @@ final class WatermarkStore {
             customAssets.remove(at: index)
             try? FileManager.default.removeItem(at: directory.appendingPathComponent("\(id).png"))
             try? persist()
-        } else if canRemove(id: id) {
+        } else {
             hiddenBuiltInIDs.insert(id)
             UserDefaults.standard.set(Array(hiddenBuiltInIDs), forKey: hiddenBuiltInKey)
-        } else {
-            return
         }
 
-        if selectedID == id {
+        if wasSelected {
             selectedID = firstSelectableID ?? ""
         }
     }
@@ -514,7 +515,7 @@ enum ThemeMode: String {
 }
 
 let hnyWatermarkFileName = "羊年HNY标识-B缩小30%-微调透明底.png"
-let appVersion = "2.0.3"
+let appVersion = "2.0.4"
 let appDisplayName = "水印合成工具"
 
 struct AppTheme {
@@ -2518,11 +2519,15 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
             item.isEnabled = !locked
             wmPopup.menu?.addItem(item)
         }
-        let selectableID = store.isUsable(id: watermarkID)
+        let currentWatermarkAvailable = store.asset(id: watermarkID) != nil
+            && store.isUsable(id: watermarkID)
+        let selectableID = currentWatermarkAvailable
             ? watermarkID
             : wmPopup.itemArray.first(where: { $0.isEnabled })?.representedObject as? String
         if let selected = wmPopup.itemArray.first(where: { ($0.representedObject as? String) == selectableID }) {
             wmPopup.select(selected)
+        } else {
+            wmPopup.selectItem(at: -1)
         }
         wmPopup.isEnabled = !isBatchProcessing
         watermarkLibraryButton.isEnabled = !isBatchProcessing
@@ -4611,6 +4616,7 @@ final class WatermarkLibraryViewController: NSViewController, NSTableViewDataSou
             deleteButton.bezelStyle = .rounded
             deleteButton.controlSize = .small
             deleteButton.contentTintColor = .systemRed
+            deleteButton.cell?.representedObject = asset.id
             cell.addSubview(deleteButton)
         } else if asset.isBuiltIn {
             let builtInLabel = NSTextField(labelWithString: "不可编辑")
@@ -4631,6 +4637,7 @@ final class WatermarkLibraryViewController: NSViewController, NSTableViewDataSou
             deleteButton.bezelStyle = .rounded
             deleteButton.controlSize = .small
             deleteButton.contentTintColor = .systemRed
+            deleteButton.cell?.representedObject = asset.id
             cell.addSubview(deleteButton)
         }
 
@@ -4812,8 +4819,11 @@ final class WatermarkLibraryViewController: NSViewController, NSTableViewDataSou
 
     @objc private func deleteButtonClicked(_ sender: NSButton) {
         let assets = store.allAssets
-        guard assets.indices.contains(sender.tag), store.canRemove(id: assets[sender.tag].id) else { return }
-        let asset = assets[sender.tag]
+        let indexedID = assets.indices.contains(sender.tag) ? assets[sender.tag].id : nil
+        let resolvedID = (sender.cell?.representedObject as? String) ?? indexedID
+        guard let id = resolvedID,
+              store.canRemove(id: id),
+              let asset = assets.first(where: { $0.id == id }) else { return }
         let isBundledDefault = asset.isBuiltIn
 
         let alert = NSAlert()
@@ -4824,11 +4834,23 @@ final class WatermarkLibraryViewController: NSViewController, NSTableViewDataSou
             : "只会删除水印库中保存的副本，不会删除你电脑上的原始图片。"
         alert.addButton(withTitle: "删除")
         alert.addButton(withTitle: "取消")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
 
-        store.remove(id: asset.id)
-        tableView.reloadData()
-        onChange()
+        let performDelete = { [weak self] in
+            guard let self else { return }
+            self.store.remove(id: id)
+            self.tableView.reloadData()
+            self.onChange()
+        }
+
+        if let window = view.window {
+            alert.beginSheetModal(for: window) { response in
+                guard response == .alertFirstButtonReturn else { return }
+                performDelete()
+            }
+        } else {
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            performDelete()
+        }
     }
 }
 
