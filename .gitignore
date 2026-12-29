@@ -18,3 +18,9 @@ dist/
 # 临时文件
 *.tmp
 *.log
+
+# 内置水印原始母版不进入公开仓库；仓库只保留加密后的 .wmenc
+private-watermarks/
+assets/Y2027.png
+assets/H2027.png
+assets/S2027.png

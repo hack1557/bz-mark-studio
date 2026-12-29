@@ -223,8 +223,6 @@ final class WatermarkStore {
     private let contentImageCache = NSCache<NSString, NSImage>()
     private let selectedKey = "watermarkTool.selectedWatermarkID"
     private let hiddenBuiltInKey = "watermarkTool.hiddenBuiltInWatermarkIDs"
-    private let exclusivePassword = "1234"
-    private(set) var exclusiveWatermarkUnlocked = false
     private var hiddenBuiltInIDs: Set<String> = []
 
     private let bundledAssets: [WatermarkAsset] = [
@@ -234,11 +232,11 @@ final class WatermarkStore {
                        isBuiltIn: true),
         WatermarkAsset(id: horizontalAlphaWatermarkID,
                        name: "横版2027水印",
-                       builtInFileName: "横图2027水印（透明底）.png",
+                       builtInFileName: horizontalWatermarkFileName,
                        isBuiltIn: true),
         WatermarkAsset(id: verticalAlphaWatermarkID,
                        name: "竖版2027水印",
-                       builtInFileName: "竖图2027水印（透明底）.png",
+                       builtInFileName: verticalWatermarkFileName,
                        isBuiltIn: true)
     ]
 
@@ -280,14 +278,7 @@ final class WatermarkStore {
     }
 
     func isUsable(id: String) -> Bool {
-        id != hnyWatermarkID || exclusiveWatermarkUnlocked
-    }
-
-    @discardableResult
-    func unlockExclusiveWatermark(password: String) -> Bool {
-        guard password == exclusivePassword else { return false }
-        exclusiveWatermarkUnlocked = true
-        return true
+        true
     }
 
     private init() {
@@ -330,7 +321,21 @@ final class WatermarkStore {
             url = directory.appendingPathComponent("\(id).png")
         }
 
-        guard let url, let image = NSImage(contentsOf: url) else { return nil }
+        guard let url else { return nil }
+
+        let imageData: Data
+        if url.pathExtension.lowercased() == WatermarkProtector.fileExtension {
+            guard let encrypted = try? Data(contentsOf: url),
+                  let decrypted = WatermarkProtector.decrypt(encrypted) else {
+                return nil
+            }
+            imageData = decrypted
+        } else {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            imageData = data
+        }
+
+        guard let image = NSImage(data: imageData) else { return nil }
         imageCache.setObject(image, forKey: key)
         return image
     }
@@ -514,8 +519,10 @@ enum ThemeMode: String {
     }
 }
 
-let hnyWatermarkFileName = "羊年HNY标识-B缩小30%-微调透明底.png"
-let appVersion = "2.0.4"
+let hnyWatermarkFileName = "Y2027.wmenc"
+let horizontalWatermarkFileName = "H2027.wmenc"
+let verticalWatermarkFileName = "S2027.wmenc"
+let appVersion = "2.0.5"
 let appDisplayName = "水印合成工具"
 
 struct AppTheme {
@@ -1550,7 +1557,7 @@ final class ModuleCardView: NSView {
 // MARK: - 主控制器
 
 final class MainViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
-    private static let baseUsageHint = "支持 JPG、HEIC/HEIF，可导入文件或整个文件夹；默认保留 EXIF，可勾选清除隐私元数据。"
+    private static let baseUsageHint = "支持 JPG、HEIC/HEIF，可导入文件或整个文件夹；默认保留原始 EXIF 信息。"
 
     private let listWidth: CGFloat = 178
     private let panelWidth: CGFloat = 320
@@ -1583,7 +1590,6 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
     private let namingField = NSTextField()
     private let resetNamingButton = NSButton(title: "恢复默认命名", target: nil, action: nil)
     private let overwriteCheckbox = NSButton(checkboxWithTitle: "覆盖原图（不生成副本）", target: nil, action: nil)
-    private let privacyCheckbox = NSButton(checkboxWithTitle: "清除隐私元数据", target: nil, action: nil)
     private let gpsButton = NSButton(title: "选择定位", target: nil, action: nil)
     private let coordinateWatermarkCheckbox = NSButton(checkboxWithTitle: "添加经纬度水印", target: nil, action: nil)
     private let watermarkCard = ModuleCardView()
@@ -1649,7 +1655,6 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
     private let gpsLongitudeKey = "watermarkTool.gps.longitude"
     private let gpsNameKey = "watermarkTool.gps.name"
     private let gpsCoordinateOverlayKey = "watermarkTool.gps.coordinateOverlay"
-    private let stripPrivacyMetadataKey = "watermarkTool.export.stripPrivacyMetadata"
 
     // 三大模块每次启动默认关闭；模块内参数和上次坐标仍保留。
     private var watermarkModuleEnabled = false
@@ -1664,7 +1669,6 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
     private var editCardExpanded = false
     private var gpsCardExpanded = false
     private var overwriteOriginal = false
-    private lazy var stripPrivacyMetadata = UserDefaults.standard.bool(forKey: stripPrivacyMetadataKey)
     private lazy var gpsLocation: GPSLocation? = {
         let d = UserDefaults.standard
         guard let lat = d.object(forKey: gpsLatitudeKey) as? Double,
@@ -1852,7 +1856,7 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
         gpsCard.contentContainer.addSubview(coordinateWatermarkCheckbox)
 
         for control in [changeFolderButton, resetFolderButton, namingField, resetNamingButton,
-                        overwriteCheckbox, privacyCheckbox, exportButton, batchButton] {
+                        overwriteCheckbox, exportButton, batchButton] {
             actionCard.addSubview(control)
         }
         panel.addSubview(themeSegment)
@@ -1887,10 +1891,6 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
                 .foregroundColor: NSColor.systemRed
             ]
         )
-        privacyCheckbox.font = .systemFont(ofSize: 11.5, weight: .medium)
-        privacyCheckbox.controlSize = .small
-        privacyCheckbox.state = stripPrivacyMetadata ? .on : .off
-        privacyCheckbox.toolTip = "导出时移除原 GPS、相机/镜头序列号、机型备注、作者/软件信息和 XMP；若本次手动写入新 GPS，则保留新坐标。"
         gpsButton.lineBreakMode = .byTruncatingMiddle
         gpsButton.cell?.truncatesLastVisibleLine = true
         coordinateWatermarkCheckbox.font = .systemFont(ofSize: 11.5, weight: .medium)
@@ -2095,7 +2095,7 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
         // 固定预留两行状态高度，避免点击“恢复默认命名”等操作后底部按钮整体上移。
         let statusH: CGFloat = 34
 
-        let actionH: CGFloat = 169
+        let actionH: CGFloat = 148
         let actionY = barY - 10 - hintH - 6 - statusH - 6 - actionH
         actionCard.frame = CGRect(x: outerX, y: actionY, width: outerW, height: actionH)
         actionCard.layer?.backgroundColor = (isDarkTheme
@@ -2251,9 +2251,8 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
                                    height: 24)
 
         overwriteCheckbox.frame = CGRect(x: x, y: 84, width: contentW, height: 18)
-        privacyCheckbox.frame = CGRect(x: x, y: 104, width: contentW, height: 18)
 
-        let exportY: CGFloat = 130
+        let exportY: CGFloat = 108
         let exportW = (contentW - gap) / 2
         exportButton.frame = CGRect(x: x, y: exportY, width: exportW, height: 32)
         batchButton.frame = CGRect(x: x + exportW + gap, y: exportY, width: exportW, height: 32)
@@ -2328,8 +2327,6 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
         coordinateWatermarkCheckbox.action = #selector(coordinateOverlayToggled)
         overwriteCheckbox.target = self
         overwriteCheckbox.action = #selector(overwriteToggled)
-        privacyCheckbox.target = self
-        privacyCheckbox.action = #selector(privacyMetadataToggled)
         cropRatioPopup.target = self
         cropRatioPopup.action = #selector(changeCropRatio)
         themeSegment.target = self
@@ -2361,13 +2358,17 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
 
     private func applyTheme() {
         let t = isDarkTheme ? AppTheme.dark : AppTheme.light
+        let desiredAppearance: NSAppearance?
         switch themeMode {
         case .system:
-            NSApp.appearance = nil
+            desiredAppearance = nil
         case .dark:
-            NSApp.appearance = NSAppearance(named: .darkAqua)
+            desiredAppearance = NSAppearance(named: .darkAqua)
         case .light:
-            NSApp.appearance = NSAppearance(named: .aqua)
+            desiredAppearance = NSAppearance(named: .aqua)
+        }
+        if NSApp.appearance?.name != desiredAppearance?.name {
+            NSApp.appearance = desiredAppearance
         }
 
         view.layer?.backgroundColor = t.window.cgColor
@@ -3370,14 +3371,12 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
         let hasExportOperation = watermarkModuleEnabled
             || editModuleEnabled
             || gpsModuleEnabled
-            || stripPrivacyMetadata
 
         syncModuleSwitches()
         overwriteCheckbox.state = overwriteOriginal ? .on : .off
-        privacyCheckbox.state = stripPrivacyMetadata ? .on : .off
         exportButton.isEnabled = ready && hasExportOperation
         batchButton.isEnabled = !items.isEmpty && !isBatchProcessing && !isCroppingUI && hasExportOperation
-        let exportTooltip = hasExportOperation ? nil : "请至少开启水印、图片编辑、GPS 或清除隐私元数据中的一项。"
+        let exportTooltip = hasExportOperation ? nil : "请至少开启水印、图片编辑或 GPS 位置中的一项。"
         exportButton.toolTip = exportTooltip
         batchButton.toolTip = exportTooltip
         chooseButton.isEnabled = !isBatchProcessing
@@ -3389,7 +3388,6 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
         cropCancelButton.isEnabled = isCroppingUI
         cropRatioPopup.isEnabled = isCroppingUI
         overwriteCheckbox.isEnabled = !isBatchProcessing
-        privacyCheckbox.isEnabled = !isBatchProcessing
         changeFolderButton.isEnabled = !isBatchProcessing && !overwriteOriginal
         resetFolderButton.isEnabled = !isBatchProcessing && !overwriteOriginal && !useSourceOutputDirectory
         namingField.isEnabled = !isBatchProcessing && !overwriteOriginal
@@ -3527,17 +3525,6 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
 
         updateOutputLocationUI()
         updateControls()
-    }
-
-    @objc private func privacyMetadataToggled() {
-        stripPrivacyMetadata = privacyCheckbox.state == .on
-        UserDefaults.standard.set(stripPrivacyMetadata, forKey: stripPrivacyMetadataKey)
-        setStatus(
-            stripPrivacyMetadata
-                ? "导出时将清除原 GPS、序列号、作者/软件信息和 XMP；手动写入的新 GPS 仍会保留。"
-                : "导出时保留原始 EXIF 元数据。",
-            .secondary
-        )
     }
 
     private func confirmOverwriteAtExport(count: Int) -> Bool {
@@ -3815,8 +3802,7 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
                                        gps: gpsCoordinate,
                                        coordinateOverlay: coordinateOverlay,
                                        includeWatermark: watermarkModuleEnabled,
-                                       applyEdits: editModuleEnabled,
-                                       stripPrivateMetadata: stripPrivacyMetadata)
+                                       applyEdits: editModuleEnabled)
         } catch {
             setStatus("导出失败：\(error.localizedDescription)", .error)
             return
@@ -3884,8 +3870,7 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
                        suffix: outputSuffix,
                        overwrite: overwriteOriginal,
                        includeWatermark: watermarkModuleEnabled,
-                       applyEdits: editModuleEnabled,
-                       stripPrivateMetadata: stripPrivacyMetadata)
+                       applyEdits: editModuleEnabled)
     }
 
     private func runBatchExport(to fixedFolder: URL?,
@@ -3894,8 +3879,7 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
                                 suffix: String,
                                 overwrite: Bool,
                                 includeWatermark: Bool,
-                                applyEdits: Bool,
-                                stripPrivateMetadata: Bool) {
+                                applyEdits: Bool) {
         let snapshot = items
         let exportSuffix = Self.sanitizedOutputSuffix(suffix)
         isBatchProcessing = true
@@ -3942,8 +3926,7 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
                                                        gps: gps,
                                                        coordinateOverlay: coordinateOverlay,
                                                        includeWatermark: includeWatermark,
-                                                       applyEdits: applyEdits,
-                                                       stripPrivateMetadata: stripPrivateMetadata)
+                                                       applyEdits: applyEdits)
                         let outputURL = directlyOverwriteSource
                             ? item.url
                             : Self.uniqueOutputURL(for: item.url, in: directory, suffix: exportSuffix)
@@ -4087,71 +4070,10 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
         return gps
     }
 
-    private static func removingPrivateMetadata(from properties: [String: Any]) -> [String: Any] {
-        var result = properties
-
-        // 位置、IPTC 和 MakerNote 可能包含定位、作者、设备序列号或编辑历史。
-        // ImageIO 的导出属性本身不携带独立 XMP 字典，重新编码时不会主动保留 XMP 数据包。
-        result.removeValue(forKey: kCGImagePropertyGPSDictionary as String)
-        result.removeValue(forKey: kCGImagePropertyMakerAppleDictionary as String)
-        result.removeValue(forKey: kCGImagePropertyExifMakerNote as String)
-
-        if var tiff = result[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
-            for key in [
-                kCGImagePropertyTIFFSoftware as String,
-                kCGImagePropertyTIFFHostComputer as String,
-                kCGImagePropertyTIFFArtist as String,
-            ] {
-                tiff.removeValue(forKey: key)
-            }
-            result[kCGImagePropertyTIFFDictionary as String] = tiff
-        }
-
-        if var exif = result[kCGImagePropertyExifDictionary as String] as? [String: Any] {
-            for key in [
-                kCGImagePropertyExifMakerNote as String,
-                kCGImagePropertyExifBodySerialNumber as String,
-                kCGImagePropertyExifLensSerialNumber as String,
-                kCGImagePropertyExifCameraOwnerName as String,
-                kCGImagePropertyExifUserComment as String,
-                kCGImagePropertyExifImageUniqueID as String,
-            ] {
-                exif.removeValue(forKey: key)
-            }
-            result[kCGImagePropertyExifDictionary as String] = exif
-        }
-
-        if var iptc = result[kCGImagePropertyIPTCDictionary as String] as? [String: Any] {
-            let privateIPTCKeys = [
-                kCGImagePropertyIPTCByline as String,
-                kCGImagePropertyIPTCBylineTitle as String,
-                kCGImagePropertyIPTCContactInfoCity as String,
-                kCGImagePropertyIPTCContactInfoCountry as String,
-                kCGImagePropertyIPTCContactInfoAddress as String,
-                kCGImagePropertyIPTCContactInfoEmails as String,
-                kCGImagePropertyIPTCContactInfoPhones as String,
-                kCGImagePropertyIPTCContactInfoPostalCode as String,
-                kCGImagePropertyIPTCContactInfoStateProvince as String,
-                kCGImagePropertyIPTCContactInfoWebURLs as String,
-                kCGImagePropertyIPTCSubLocation as String,
-                kCGImagePropertyIPTCCity as String,
-                kCGImagePropertyIPTCProvinceState as String,
-                kCGImagePropertyIPTCCountryPrimaryLocationName as String,
-            ]
-            for key in privateIPTCKeys {
-                iptc.removeValue(forKey: key)
-            }
-            result[kCGImagePropertyIPTCDictionary as String] = iptc
-        }
-
-        return result
-    }
-
     private static func exportImageProperties(for url: URL,
                                               width: Int,
                                               height: Int,
-                                              gps: GPSLocation?,
-                                              stripPrivateMetadata: Bool) -> [String: Any] {
+                                              gps: GPSLocation?) -> [String: Any] {
         let sourceProperties: [String: Any] = {
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                   let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] else {
@@ -4160,9 +4082,7 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
             return properties
         }()
 
-        var result = stripPrivateMetadata
-            ? removingPrivateMetadata(from: sourceProperties)
-            : sourceProperties
+        var result = sourceProperties
 
         // 输出像素已经应用过 EXIF 方向变换，因此不能再保留原来的 Orientation，否则会二次旋转。
         result[kCGImagePropertyOrientation as String] = 1
@@ -4179,10 +4099,7 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
         }
 
         if let gps {
-            // 用户本次显式选择并写入的新坐标优先；即使开启隐私清理也保留。
             result[kCGImagePropertyGPSDictionary as String] = gpsImageProperties(for: gps)
-        } else if stripPrivateMetadata {
-            result.removeValue(forKey: kCGImagePropertyGPSDictionary as String)
         }
         return result
     }
@@ -4192,8 +4109,7 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
                                   gps: GPSLocation? = nil,
                                   coordinateOverlay: CoordinateBadgeContent? = nil,
                                   includeWatermark: Bool = true,
-                                  applyEdits: Bool = true,
-                                  stripPrivateMetadata: Bool = false) throws -> Data {
+                                  applyEdits: Bool = true) throws -> Data {
         guard let cg = loadOrientedCGImage(url: item.url) else { throw RenderError.photoReadFailed }
 
         let editedSize = item.outputSize
@@ -4292,8 +4208,7 @@ final class MainViewController: NSViewController, NSTableViewDataSource, NSTable
             for: item.url,
             width: W,
             height: H,
-            gps: gps,
-            stripPrivateMetadata: stripPrivateMetadata
+            gps: gps
         )
         encodeOptions[kCGImageDestinationLossyCompressionQuality as String] = 0.95
         CGImageDestinationAddImage(destination, renderedImage, encodeOptions as CFDictionary)
@@ -4333,24 +4248,31 @@ extension MainViewController: NSTextFieldDelegate {
 
 final class WatermarkHoverImageView: NSImageView {
     var hoverChanged: ((Bool) -> Void)?
+    private var isHovering = false
 
     override func updateTrackingAreas() {
-        trackingAreas.forEach { removeTrackingArea($0) }
+        super.updateTrackingAreas()
+        trackingAreas
+            .filter { $0.owner === self }
+            .forEach { removeTrackingArea($0) }
         let area = NSTrackingArea(rect: bounds,
                                   options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
                                   owner: self,
                                   userInfo: nil)
         addTrackingArea(area)
-        super.updateTrackingAreas()
     }
 
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
+        guard !isHovering else { return }
+        isHovering = true
         hoverChanged?(true)
     }
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
+        guard isHovering else { return }
+        isHovering = false
         hoverChanged?(false)
     }
 }
@@ -4384,8 +4306,28 @@ final class WatermarkLibraryWindowController: NSWindowController {
     }
 }
 
-final class WatermarkLibraryViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
-    private static let checkerboardColor: NSColor = {
+final class WatermarkListContainer: NSView {
+    let rowHeight: CGFloat = 76
+    let rowSpacing: CGFloat = 8
+
+    override var isFlipped: Bool { true }
+
+    override func layout() {
+        super.layout()
+        let width = bounds.width
+        for (index, row) in subviews.enumerated() {
+            row.frame = NSRect(
+                x: 0,
+                y: CGFloat(index) * (rowHeight + rowSpacing),
+                width: width,
+                height: rowHeight
+            )
+        }
+    }
+}
+
+final class WatermarkLibraryViewController: NSViewController {
+    fileprivate static let checkerboardColor: NSColor = {
         let tile = 12
         let image = NSImage(size: NSSize(width: tile, height: tile))
         image.lockFocus()
@@ -4402,13 +4344,21 @@ final class WatermarkLibraryViewController: NSViewController, NSTableViewDataSou
     private let store = WatermarkStore.shared
     private var isDarkMode: Bool
     private let onChange: () -> Void
-    private let tableView = NSTableView()
+    private let listContainer = WatermarkListContainer()
     private let scrollView = NSScrollView()
     private let uploadButton = NSButton(title: "上传水印", target: nil, action: nil)
     private let hintLabel = NSTextField(labelWithString: "支持 PNG / JPG / TIFF；PNG 透明底效果最佳。自定义水印仅保存在本机。")
-    private let previewPopover = NSPopover()
-    private let previewContainer = NSView()
+    private let previewPanel = NSPanel(
+        contentRect: NSRect(x: 0, y: 0, width: 120, height: 120),
+        styleMask: [.borderless, .nonactivatingPanel],
+        backing: .buffered,
+        defer: false
+    )
+    private let previewContainer = NSVisualEffectView()
     private let previewImageView = NSImageView()
+    private var previewHideWorkItem: DispatchWorkItem?
+    private var currentPreviewID: String?
+    private weak var currentPreviewAnchor: NSView?
 
     init(darkMode: Bool, onChange: @escaping () -> Void) {
         self.isDarkMode = darkMode
@@ -4427,25 +4377,42 @@ final class WatermarkLibraryViewController: NSViewController, NSTableViewDataSou
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        previewContainer.wantsLayer = true
         applyTheme(darkMode: isDarkMode)
+
+        previewPanel.isFloatingPanel = true
+        previewPanel.level = .floating
+        previewPanel.ignoresMouseEvents = true
+        previewPanel.hidesOnDeactivate = false
+        previewPanel.hasShadow = true
+        previewPanel.backgroundColor = .clear
+        previewPanel.isOpaque = false
+        previewPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+
+        previewContainer.material = .popover
+        previewContainer.blendingMode = .withinWindow
+        previewContainer.state = .active
+        previewContainer.wantsLayer = true
+        previewContainer.layer?.cornerRadius = 10
+        previewContainer.layer?.borderWidth = 1
+        previewContainer.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.5).cgColor
+        previewPanel.contentView = previewContainer
 
         previewImageView.imageScaling = .scaleProportionallyUpOrDown
         previewImageView.imageAlignment = .alignCenter
         previewContainer.addSubview(previewImageView)
-        previewPopover.contentViewController = NSViewController()
-        previewPopover.contentViewController?.view = previewContainer
-        previewPopover.behavior = .applicationDefined
-        previewPopover.animates = true
 
         hintLabel.font = .systemFont(ofSize: 11.5)
         hintLabel.textColor = .secondaryLabelColor
         hintLabel.lineBreakMode = .byTruncatingTail
+        hintLabel.frame = NSRect(x: 20, y: 422, width: 430, height: 20)
+        hintLabel.autoresizingMask = [.minYMargin, .width]
         view.addSubview(hintLabel)
 
         uploadButton.bezelStyle = .rounded
         uploadButton.controlSize = .regular
         uploadButton.font = .systemFont(ofSize: 12, weight: .medium)
+        uploadButton.frame = NSRect(x: 484, y: 416, width: 116, height: 32)
+        uploadButton.autoresizingMask = [.minXMargin, .minYMargin]
         uploadButton.target = self
         uploadButton.action = #selector(uploadWatermarks)
         view.addSubview(uploadButton)
@@ -4454,21 +4421,17 @@ final class WatermarkLibraryViewController: NSViewController, NSTableViewDataSou
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.borderType = .bezelBorder
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.contentInsets = NSEdgeInsets(top: 10, left: 0, bottom: 10, right: 0)
+        scrollView.frame = NSRect(x: 16, y: 16, width: 588, height: 388)
+        scrollView.autoresizingMask = [.width, .height]
         view.addSubview(scrollView)
 
-        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("WatermarkColumn"))
-        column.width = 560
-        tableView.addTableColumn(column)
-        tableView.dataSource = self
-        tableView.delegate = self
-        tableView.headerView = nil
-        tableView.rowHeight = 76
-        tableView.intercellSpacing = NSSize(width: 0, height: 8)
-        tableView.backgroundColor = .clear
-        tableView.allowsMultipleSelection = false
-        tableView.doubleAction = #selector(useSelectedRow)
-        tableView.target = self
-        scrollView.documentView = tableView
+        listContainer.translatesAutoresizingMaskIntoConstraints = true
+        listContainer.autoresizingMask = [.width]
+        scrollView.documentView = listContainer
+
+        reloadRows()
     }
 
     override func viewDidLayout() {
@@ -4478,246 +4441,324 @@ final class WatermarkLibraryViewController: NSViewController, NSTableViewDataSou
         uploadButton.frame = NSRect(x: width - 136, y: height - 44, width: 116, height: 32)
         hintLabel.frame = NSRect(x: 20, y: height - 38, width: width - 170, height: 20)
         scrollView.frame = NSRect(x: 16, y: 16, width: width - 32, height: height - 72)
-        tableView.tableColumns.first?.width = max(420, scrollView.contentSize.width - 4)
-        for row in 0..<tableView.numberOfRows {
-            if let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) {
-                positionRowContent(cell)
-            }
+        updateDocumentLayout()
+    }
+
+    private func updateDocumentLayout() {
+        guard isViewLoaded, scrollView.bounds.width > 0 else { return }
+        let contentWidth = scrollView.contentView.bounds.width
+        let rowHeight = listContainer.rowHeight
+        let spacing = listContainer.rowSpacing
+        let rowCount = listContainer.subviews.count
+        let contentHeight = CGFloat(rowCount) * rowHeight
+            + max(0, CGFloat(rowCount - 1)) * spacing
+        let visibleHeight = scrollView.contentView.bounds.height
+        let targetFrame = NSRect(
+            x: 0,
+            y: 0,
+            width: contentWidth,
+            height: max(contentHeight, visibleHeight)
+        )
+        if listContainer.frame != targetFrame {
+            listContainer.frame = targetFrame
         }
+        listContainer.needsLayout = true
     }
 
     func applyTheme(darkMode: Bool) {
         isDarkMode = darkMode
         let appearance = NSAppearance(named: darkMode ? .darkAqua : .aqua)
         view.appearance = appearance
-        previewPopover.appearance = appearance
+        previewPanel.appearance = appearance
         view.layer?.backgroundColor = (darkMode
             ? NSColor(red: 0.115, green: 0.125, blue: 0.145, alpha: 1)
             : NSColor(red: 0.965, green: 0.972, blue: 0.985, alpha: 1)).cgColor
-        previewContainer.layer?.backgroundColor = (darkMode
-            ? NSColor(red: 0.115, green: 0.125, blue: 0.145, alpha: 1)
-            : NSColor.white).cgColor
-        tableView.reloadData()
+        reloadRows()
     }
 
-    private func displayImage(for id: String, grayscaleWhenLocked: Bool = true) -> NSImage? {
+    private func displayImage(for id: String) -> NSImage? {
         guard let image = store.contentImage(for: id), image.size.width > 1, image.size.height > 1 else {
             return nil
         }
-        guard grayscaleWhenLocked, !store.isUsable(id: id) else { return image }
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-            return image
-        }
-        let grayscale = CIImage(cgImage: cgImage)
-            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0])
-        guard let grayCG = CIContext(options: [.useSoftwareRenderer: false])
-            .createCGImage(grayscale, from: grayscale.extent) else {
-            return image
-        }
-        return NSImage(cgImage: grayCG, size: image.size)
+        return image
     }
 
     private func showPreview(for id: String, anchor: NSView) {
-        guard let image = displayImage(for: id, grayscaleWhenLocked: false) else { return }
+        previewHideWorkItem?.cancel()
+        guard currentPreviewID != id || !previewPanel.isVisible else { return }
+        guard let image = displayImage(for: id) else { return }
+
+        currentPreviewID = id
+        currentPreviewAnchor = anchor
         previewImageView.contentTintColor = nil
         previewImageView.alphaValue = 1
         let maxWidth: CGFloat = 340
         let maxHeight: CGFloat = 220
         let padding: CGFloat = 18
-        let scale = min(maxWidth / image.size.width, maxHeight / image.size.height, 2.0)
-        let imageSize = NSSize(width: image.size.width * scale, height: image.size.height * scale)
+        let scale = min(maxWidth / max(image.size.width, 1),
+                        maxHeight / max(image.size.height, 1),
+                        2.0)
+        let imageSize = NSSize(width: ceil(image.size.width * scale),
+                               height: ceil(image.size.height * scale))
         let containerSize = NSSize(width: imageSize.width + padding * 2,
                                    height: imageSize.height + padding * 2)
+
         previewImageView.image = image
         previewImageView.frame = NSRect(x: padding, y: padding, width: imageSize.width, height: imageSize.height)
         previewContainer.frame = NSRect(origin: .zero, size: containerSize)
-        previewPopover.contentSize = containerSize
-        previewPopover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxX)
+        previewPanel.setContentSize(containerSize)
+
+        if let anchorWindow = anchor.window {
+            let anchorRectInWindow = anchor.convert(anchor.bounds, to: nil)
+            let anchorScreenRect = anchorWindow.convertToScreen(anchorRectInWindow)
+            var origin = NSPoint(
+                x: anchorScreenRect.maxX + 14,
+                y: anchorScreenRect.midY - containerSize.height / 2
+            )
+            if let visibleFrame = anchorWindow.screen?.visibleFrame {
+                if origin.x + containerSize.width > visibleFrame.maxX - 8 {
+                    origin.x = anchorScreenRect.minX - containerSize.width - 14
+                }
+                origin.x = max(visibleFrame.minX + 8, origin.x)
+                origin.y = max(visibleFrame.minY + 8,
+                               min(origin.y, visibleFrame.maxY - containerSize.height - 8))
+            }
+            previewPanel.setFrameOrigin(origin)
+        }
+        previewPanel.orderFrontRegardless()
     }
 
-    private func hidePreview() {
-        previewPopover.close()
+    private func dismissPreview() {
+        previewHideWorkItem?.cancel()
+        previewPanel.orderOut(nil)
+        previewImageView.image = nil
+        currentPreviewID = nil
+        currentPreviewAnchor = nil
     }
 
-    func numberOfRows(in tableView: NSTableView) -> Int {
-        store.allAssets.count
+    private func scheduleHidePreview() {
+        previewHideWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            if let anchor = self.currentPreviewAnchor,
+               let window = anchor.window,
+               self.previewPanel.isVisible {
+                let mouseInWindow = window.mouseLocationOutsideOfEventStream
+                let anchorRect = anchor.convert(anchor.bounds, to: nil)
+                if anchorRect.contains(mouseInWindow) {
+                    return
+                }
+            }
+            self.dismissPreview()
+        }
+        previewHideWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
     }
 
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let assets = store.allAssets
-        guard assets.indices.contains(row) else { return nil }
-        let asset = assets[row]
-        let identifier = NSUserInterfaceItemIdentifier("WatermarkRowCell")
-        let cell = NSTableCellView()
-        cell.identifier = identifier
-
-        let locked = !store.isUsable(id: asset.id)
+    private final class RowView: NSView {
         let thumb = WatermarkHoverImageView()
-        thumb.tag = 1001
-        thumb.image = displayImage(for: asset.id)
-        thumb.contentTintColor = nil
-        thumb.alphaValue = locked ? 0.68 : 1
-        thumb.imageScaling = .scaleProportionallyUpOrDown
-        thumb.imageAlignment = .alignCenter
-        thumb.wantsLayer = true
-        thumb.layer?.cornerRadius = 8
-        thumb.layer?.borderWidth = 1
-        thumb.layer?.borderColor = NSColor.separatorColor.cgColor
-        thumb.layer?.backgroundColor = Self.checkerboardColor.cgColor
-        thumb.hoverChanged = { [weak self, weak thumb] hovering in
-            guard let self, let thumb else { return }
-            if hovering {
-                self.showPreview(for: asset.id, anchor: thumb)
-            } else {
-                self.hidePreview()
+        let nameLabel = NSTextField(labelWithString: "")
+        let detailLabel = NSTextField(labelWithString: "")
+        let infoLabel = NSTextField(labelWithString: "")
+        let useButton = NSButton(title: "使用", target: nil, action: nil)
+        let secondaryButton = NSButton(title: "", target: nil, action: nil)
+        let trailingButton = NSButton(title: "", target: nil, action: nil)
+
+        var onUse: (() -> Void)?
+        var onSecondary: (() -> Void)?
+        var onTrailing: (() -> Void)?
+        var onHoverThumb: ((Bool) -> Void)?
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            wantsLayer = true
+
+            thumb.translatesAutoresizingMaskIntoConstraints = false
+            thumb.imageScaling = .scaleProportionallyUpOrDown
+            thumb.imageAlignment = .alignCenter
+            thumb.wantsLayer = true
+            thumb.layer?.cornerRadius = 8
+            thumb.layer?.borderWidth = 1
+            thumb.layer?.borderColor = NSColor.separatorColor.cgColor
+            thumb.layer?.backgroundColor = WatermarkLibraryViewController.checkerboardColor.cgColor
+
+            nameLabel.translatesAutoresizingMaskIntoConstraints = false
+            nameLabel.lineBreakMode = .byTruncatingMiddle
+            detailLabel.translatesAutoresizingMaskIntoConstraints = false
+            infoLabel.translatesAutoresizingMaskIntoConstraints = false
+            infoLabel.font = .systemFont(ofSize: 11)
+            infoLabel.textColor = .tertiaryLabelColor
+            infoLabel.alignment = .right
+
+            for button in [useButton, secondaryButton, trailingButton] {
+                button.translatesAutoresizingMaskIntoConstraints = false
+                button.bezelStyle = .rounded
+                button.controlSize = .small
+            }
+
+            nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+            let textStack = NSStackView(views: [nameLabel, detailLabel])
+            textStack.orientation = .vertical
+            textStack.alignment = .leading
+            textStack.spacing = 5
+            textStack.translatesAutoresizingMaskIntoConstraints = false
+            textStack.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+            textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+            let actionStack = NSStackView(views: [useButton, secondaryButton, trailingButton, infoLabel])
+            actionStack.orientation = .horizontal
+            actionStack.alignment = .centerY
+            actionStack.spacing = 8
+            actionStack.translatesAutoresizingMaskIntoConstraints = false
+            actionStack.setContentHuggingPriority(.required, for: .horizontal)
+            actionStack.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+            addSubview(thumb)
+            addSubview(textStack)
+            addSubview(actionStack)
+
+            NSLayoutConstraint.activate([
+                thumb.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 18),
+                thumb.centerYAnchor.constraint(equalTo: centerYAnchor),
+                thumb.widthAnchor.constraint(equalToConstant: 56),
+                thumb.heightAnchor.constraint(equalToConstant: 56),
+
+                textStack.leadingAnchor.constraint(equalTo: thumb.trailingAnchor, constant: 14),
+                textStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+                textStack.trailingAnchor.constraint(lessThanOrEqualTo: actionStack.leadingAnchor, constant: -14),
+
+                actionStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
+                actionStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+
+                useButton.widthAnchor.constraint(equalToConstant: 64),
+                secondaryButton.widthAnchor.constraint(equalToConstant: 72),
+                trailingButton.widthAnchor.constraint(equalToConstant: 64)
+            ])
+
+            useButton.target = self
+            useButton.action = #selector(useTapped)
+            secondaryButton.target = self
+            secondaryButton.action = #selector(secondaryTapped)
+            trailingButton.target = self
+            trailingButton.action = #selector(trailingTapped)
+
+            thumb.hoverChanged = { [weak self] hovering in
+                self?.onHoverThumb?(hovering)
             }
         }
-        cell.addSubview(thumb)
 
-        let isSelected = !locked && store.selectedID == asset.id
-        let selectedPrefix = isSelected ? "✓ " : ""
-        let nameLabel = NSTextField(labelWithString: selectedPrefix + asset.name)
-        nameLabel.tag = 1002
-        nameLabel.font = .systemFont(ofSize: 13, weight: isSelected ? .semibold : .regular)
-        nameLabel.textColor = locked ? .secondaryLabelColor : (isSelected ? .controlAccentColor : .labelColor)
-        nameLabel.lineBreakMode = .byTruncatingMiddle
-        cell.addSubview(nameLabel)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-        let typeText: String
-        if asset.id == hnyWatermarkID {
-            typeText = locked ? "独家水印 · 未解锁" : "独家水印 · 已解锁"
-        } else if asset.isBuiltIn {
-            typeText = "内置水印"
-        } else {
-            typeText = "自定义水印"
-        }
-        let typeLabel = NSTextField(labelWithString: typeText)
-        typeLabel.tag = 1003
-        typeLabel.font = .systemFont(ofSize: 10.5)
-        typeLabel.textColor = .tertiaryLabelColor
-        cell.addSubview(typeLabel)
+        @objc private func useTapped() { onUse?() }
+        @objc private func secondaryTapped() { onSecondary?() }
+        @objc private func trailingTapped() { onTrailing?() }
 
-        let useButton = NSButton(title: "使用", target: self, action: #selector(useButtonClicked(_:)))
-        useButton.identifier = NSUserInterfaceItemIdentifier("watermark-row-use")
-        useButton.bezelStyle = .rounded
-        useButton.controlSize = .small
-        useButton.isEnabled = !locked
-        cell.addSubview(useButton)
+        func configure(name: String,
+                       detail: String,
+                       image: NSImage?,
+                       locked: Bool,
+                       selected: Bool,
+                       secondaryTitle: String?,
+                       trailingTitle: String?,
+                       trailingDestructive: Bool,
+                       infoText: String?) {
+            thumb.image = image
+            thumb.alphaValue = locked ? 0.68 : 1
+            nameLabel.stringValue = (selected ? "✓ " : "") + name
+            nameLabel.font = .systemFont(ofSize: 13, weight: selected ? .semibold : .regular)
+            nameLabel.textColor = locked
+                ? .secondaryLabelColor
+                : (selected ? .controlAccentColor : .labelColor)
+            detailLabel.stringValue = detail
+            detailLabel.font = .systemFont(ofSize: 10.5)
+            detailLabel.textColor = .tertiaryLabelColor
 
-        if locked {
-            let unlockButton = NSButton(title: "解锁", target: self, action: #selector(unlockButtonClicked(_:)))
-            unlockButton.identifier = NSUserInterfaceItemIdentifier("watermark-row-unlock")
-            unlockButton.bezelStyle = .rounded
-            unlockButton.controlSize = .small
-            cell.addSubview(unlockButton)
-        } else if asset.isBuiltIn && store.canRemove(id: asset.id) {
-            let deleteButton = NSButton(title: "删除", target: self, action: #selector(deleteButtonClicked(_:)))
-            deleteButton.identifier = NSUserInterfaceItemIdentifier("watermark-row-delete")
-            deleteButton.bezelStyle = .rounded
-            deleteButton.controlSize = .small
-            deleteButton.contentTintColor = .systemRed
-            deleteButton.cell?.representedObject = asset.id
-            cell.addSubview(deleteButton)
-        } else if asset.isBuiltIn {
-            let builtInLabel = NSTextField(labelWithString: "不可编辑")
-            builtInLabel.tag = 1007
-            builtInLabel.font = .systemFont(ofSize: 11)
-            builtInLabel.textColor = .tertiaryLabelColor
-            builtInLabel.alignment = .right
-            cell.addSubview(builtInLabel)
-        } else {
-            let renameButton = NSButton(title: "重命名", target: self, action: #selector(renameButtonClicked(_:)))
-            renameButton.identifier = NSUserInterfaceItemIdentifier("watermark-row-rename")
-            renameButton.bezelStyle = .rounded
-            renameButton.controlSize = .small
-            cell.addSubview(renameButton)
+            useButton.isEnabled = !locked
+            secondaryButton.isHidden = secondaryTitle == nil
+            if let secondaryTitle {
+                secondaryButton.title = secondaryTitle
+                secondaryButton.contentTintColor = nil
+            }
 
-            let deleteButton = NSButton(title: "删除", target: self, action: #selector(deleteButtonClicked(_:)))
-            deleteButton.identifier = NSUserInterfaceItemIdentifier("watermark-row-delete")
-            deleteButton.bezelStyle = .rounded
-            deleteButton.controlSize = .small
-            deleteButton.contentTintColor = .systemRed
-            deleteButton.cell?.representedObject = asset.id
-            cell.addSubview(deleteButton)
+            trailingButton.isHidden = trailingTitle == nil
+            if let trailingTitle {
+                trailingButton.title = trailingTitle
+                trailingButton.contentTintColor = trailingDestructive ? .systemRed : nil
+            }
+
+            infoLabel.isHidden = infoText == nil
+            infoLabel.stringValue = infoText ?? ""
+            needsLayout = true
         }
 
-        positionRowContent(cell)
-        (rowControl(cell, id: "watermark-row-use") as? NSButton)?.tag = row
-        (rowControl(cell, id: "watermark-row-unlock") as? NSButton)?.tag = row
-        (rowControl(cell, id: "watermark-row-rename") as? NSButton)?.tag = row
-        (rowControl(cell, id: "watermark-row-delete") as? NSButton)?.tag = row
-        return cell
     }
 
-    private func rowControl(_ cell: NSView, id: String) -> NSView? {
-        cell.subviews.first { $0.identifier?.rawValue == id }
-    }
+    private func reloadRows() {
+        dismissPreview()
 
-    private func positionRowContent(_ cell: NSView) {
-        enum Layout {
-            static let trailingMargin: CGFloat = 12
-            static let thumbnailX: CGFloat = 12
-            static let thumbnailSize: CGFloat = 56
-            static let textX: CGFloat = 82
-            static let textTrailingGap: CGFloat = 12
-            static let buttonY: CGFloat = 25
-            static let buttonHeight: CGFloat = 26
-            static let useWidth: CGFloat = 64
-            static let secondaryWidth: CGFloat = 72
-            static let trailingWidth: CGFloat = 64
-            static let buttonSpacing: CGFloat = 8
-            static let actionsWidth = useWidth + buttonSpacing + secondaryWidth + buttonSpacing + trailingWidth
-        }
+        let assets = store.allAssets
+        listContainer.subviews.forEach { $0.removeFromSuperview() }
 
-        let width = max(cell.bounds.width, 440)
-        let actionsStartX = width - Layout.trailingMargin - Layout.actionsWidth
-        let secondaryX = actionsStartX + Layout.useWidth + Layout.buttonSpacing
-        let trailingX = secondaryX + Layout.secondaryWidth + Layout.buttonSpacing
+        for asset in assets {
+            let selected = store.selectedID == asset.id
+            let detail: String
+            if asset.id == hnyWatermarkID {
+                detail = "独家水印"
+            } else if asset.isBuiltIn {
+                detail = "内置水印"
+            } else {
+                detail = "自定义水印"
+            }
 
-        rowControl(cell, id: "watermark-row-use")?.frame = NSRect(
-            x: actionsStartX,
-            y: Layout.buttonY,
-            width: Layout.useWidth,
-            height: Layout.buttonHeight
-        )
-        rowControl(cell, id: "watermark-row-unlock")?.frame = NSRect(
-            x: trailingX,
-            y: Layout.buttonY,
-            width: Layout.trailingWidth,
-            height: Layout.buttonHeight
-        )
-        rowControl(cell, id: "watermark-row-rename")?.frame = NSRect(
-            x: secondaryX,
-            y: Layout.buttonY,
-            width: Layout.secondaryWidth,
-            height: Layout.buttonHeight
-        )
-        rowControl(cell, id: "watermark-row-delete")?.frame = NSRect(
-            x: trailingX,
-            y: Layout.buttonY,
-            width: Layout.trailingWidth,
-            height: Layout.buttonHeight
-        )
+            var secondaryTitle: String?
+            var trailingTitle: String?
+            var trailingDestructive = false
 
-        if let builtInLabel = cell.viewWithTag(1007) as? NSTextField {
-            builtInLabel.alignment = .left
-            builtInLabel.frame = NSRect(
-                x: secondaryX,
-                y: 26,
-                width: Layout.secondaryWidth + Layout.buttonSpacing + Layout.trailingWidth,
-                height: 18
+            if asset.isBuiltIn && store.canRemove(id: asset.id) {
+                trailingTitle = "删除"
+                trailingDestructive = true
+            } else if !asset.isBuiltIn {
+                secondaryTitle = "重命名"
+                trailingTitle = "删除"
+                trailingDestructive = true
+            }
+
+            let row = RowView()
+            row.configure(
+                name: asset.name,
+                detail: detail,
+                image: displayImage(for: asset.id),
+                locked: false,
+                selected: selected,
+                secondaryTitle: secondaryTitle,
+                trailingTitle: trailingTitle,
+                trailingDestructive: trailingDestructive,
+                infoText: nil
             )
+            row.onUse = { [weak self] in self?.selectWatermark(id: asset.id) }
+            row.onSecondary = { [weak self] in self?.renameWatermark(id: asset.id) }
+            row.onTrailing = { [weak self] in
+                self?.deleteWatermark(id: asset.id)
+            }
+            row.onHoverThumb = { [weak self, weak row] hovering in
+                guard let self, let row else { return }
+                if hovering {
+                    self.showPreview(for: asset.id, anchor: row.thumb)
+                } else {
+                    self.scheduleHidePreview()
+                }
+            }
+            row.translatesAutoresizingMaskIntoConstraints = true
+            listContainer.addSubview(row)
         }
-
-        let textWidth = max(120, actionsStartX - Layout.textX - Layout.textTrailingGap)
-        cell.viewWithTag(1001)?.frame = NSRect(
-            x: Layout.thumbnailX,
-            y: 10,
-            width: Layout.thumbnailSize,
-            height: Layout.thumbnailSize
-        )
-        cell.viewWithTag(1002)?.frame = NSRect(x: Layout.textX, y: 27, width: textWidth, height: 22)
-        cell.viewWithTag(1003)?.frame = NSRect(x: Layout.textX, y: 8, width: textWidth, height: 16)
+        if isViewLoaded {
+            updateDocumentLayout()
+            DispatchQueue.main.async { [weak self] in
+                self?.updateDocumentLayout()
+            }
+        }
     }
 
     @objc private func uploadWatermarks() {
@@ -4737,69 +4778,40 @@ final class WatermarkLibraryViewController: NSViewController, NSTableViewDataSou
                     failed.append("\(url.lastPathComponent)：\(error.localizedDescription)")
                 }
             }
-            self.tableView.reloadData()
+            self.reloadRows()
             self.onChange()
             if !failed.isEmpty {
-                let alert = NSAlert()
-                alert.alertStyle = .warning
-                alert.messageText = "部分水印上传失败"
-                alert.informativeText = failed.joined(separator: "\n")
-                alert.addButton(withTitle: "好")
-                alert.runModal()
+                self.presentMessage(title: "部分水印上传失败",
+                                    message: failed.joined(separator: "\n"))
             }
         }
     }
 
-    @objc private func useButtonClicked(_ sender: NSButton) {
-        selectRow(sender.tag)
-    }
-
-    @objc private func useSelectedRow() {
-        selectRow(tableView.clickedRow >= 0 ? tableView.clickedRow : tableView.selectedRow)
-    }
-
-    private func selectRow(_ row: Int) {
-        let assets = store.allAssets
-        guard assets.indices.contains(row), store.isUsable(id: assets[row].id) else { return }
-        store.selectedID = assets[row].id
-        tableView.reloadData()
-        onChange()
-    }
-
-    @objc private func unlockButtonClicked(_ sender: NSButton) {
-        let assets = store.allAssets
-        guard assets.indices.contains(sender.tag), assets[sender.tag].id == hnyWatermarkID else { return }
-
+    private func presentMessage(title: String, message: String) {
         let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = "解锁独家水印"
-        alert.informativeText = "请输入解锁密码。解锁状态仅在本次打开 App 期间保留，退出后会重新锁定。"
-        let passwordField = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
-        passwordField.placeholderString = "密码"
-        alert.accessoryView = passwordField
-        alert.addButton(withTitle: "解锁")
-        alert.addButton(withTitle: "取消")
-        alert.window.initialFirstResponder = passwordField
-
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        guard store.unlockExclusiveWatermark(password: passwordField.stringValue) else {
-            let errorAlert = NSAlert()
-            errorAlert.alertStyle = .warning
-            errorAlert.messageText = "密码不正确"
-            errorAlert.informativeText = "独家水印仍保持锁定。"
-            errorAlert.addButton(withTitle: "好")
-            errorAlert.runModal()
-            return
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "好")
+        if let window = view.window {
+            alert.beginSheetModal(for: window)
+        } else {
+            alert.runModal()
         }
+    }
 
-        tableView.reloadData()
+    private func selectWatermark(id: String) {
+        dismissPreview()
+        guard store.isUsable(id: id) else { return }
+        store.selectedID = id
+        reloadRows()
         onChange()
     }
 
-    @objc private func renameButtonClicked(_ sender: NSButton) {
-        let assets = store.allAssets
-        guard assets.indices.contains(sender.tag), !assets[sender.tag].isBuiltIn else { return }
-        let asset = assets[sender.tag]
+    private func renameWatermark(id: String) {
+        dismissPreview()
+        guard let asset = store.allAssets.first(where: { $0.id == id }),
+              !asset.isBuiltIn else { return }
 
         let alert = NSAlert()
         alert.messageText = "重命名水印"
@@ -4809,21 +4821,34 @@ final class WatermarkLibraryViewController: NSViewController, NSTableViewDataSou
         alert.accessoryView = input
         alert.addButton(withTitle: "保存")
         alert.addButton(withTitle: "取消")
-        alert.window.initialFirstResponder = input
 
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        store.rename(id: asset.id, name: input.stringValue)
-        tableView.reloadData()
-        onChange()
+        let save = { [weak self] in
+            guard let self else { return }
+            self.store.rename(id: id, name: input.stringValue)
+            self.reloadRows()
+            self.onChange()
+        }
+
+        guard let window = view.window else {
+            alert.window.initialFirstResponder = input
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            save()
+            return
+        }
+
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertFirstButtonReturn else { return }
+            save()
+        }
+        DispatchQueue.main.async {
+            alert.window.makeFirstResponder(input)
+        }
     }
 
-    @objc private func deleteButtonClicked(_ sender: NSButton) {
-        let assets = store.allAssets
-        let indexedID = assets.indices.contains(sender.tag) ? assets[sender.tag].id : nil
-        let resolvedID = (sender.cell?.representedObject as? String) ?? indexedID
-        guard let id = resolvedID,
-              store.canRemove(id: id),
-              let asset = assets.first(where: { $0.id == id }) else { return }
+    private func deleteWatermark(id: String) {
+        dismissPreview()
+        guard store.canRemove(id: id),
+              let asset = store.allAssets.first(where: { $0.id == id }) else { return }
         let isBundledDefault = asset.isBuiltIn
 
         let alert = NSAlert()
@@ -4838,7 +4863,7 @@ final class WatermarkLibraryViewController: NSViewController, NSTableViewDataSou
         let performDelete = { [weak self] in
             guard let self else { return }
             self.store.remove(id: id)
-            self.tableView.reloadData()
+            self.reloadRows()
             self.onChange()
         }
 
