@@ -1,0 +1,20 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Xcode / Swift build artifacts
+.build/
+DerivedData/
+build/
+*.app/
+*.dmg
+*.pkg
+*.zip
+
+# 本地导出目录
+dist/
+
+# 临时文件
+*.tmp
+*.log
